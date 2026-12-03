@@ -14,16 +14,8 @@
  */
 
 import { z } from 'zod';
-// kordoc은 optionalDependencies — 원격 배포(Vercel)에서는 함수 사이즈 한도(250MB)
-// 때문에 제외됩니다. 로컬 설치에서만 동적으로 로드합니다.
-async function loadKordoc(): Promise<((ab: ArrayBuffer) => Promise<any>) | null> {
-  try {
-    const mod = await import('kordoc' as any);
-    return mod.parse as (ab: ArrayBuffer) => Promise<any>;
-  } catch {
-    return null;
-  }
-}
+// kordoc 파싱은 자식 프로세스에서 한다(utils/kordocParse.ts). 설치돼 있지 않은 배포에서는 안내 후 종료한다.
+import { kordocAvailable, parseWithKordoc } from '../utils/kordocParse.js';
 import { resolveDistrictFileTable } from '../utils/regions.js';
 import { resolveFileSnByKeyword } from '../data/districtFileMap.js';
 import { UpstreamError, toUpstreamError, rethrowIfUpstream } from '../utils/errorHandler.js';
@@ -435,8 +427,7 @@ export async function fetchKosisExcel(input: FetchKosisExcelInput): Promise<Exce
     const ab = await downloadFile(orgId, tblId, effectiveFileSn, info, cookie);
 
     // kordoc 파싱 (XLSX → 마크다운). 원격 배포에선 미설치라 안내 후 종료.
-    const parse = await loadKordoc();
-    if (!parse) {
+    if (!kordocAvailable()) {
       return {
         success: false,
         orgId,
@@ -447,7 +438,7 @@ export async function fetchKosisExcel(input: FetchKosisExcelInput): Promise<Exce
         error: 'kordoc 모듈이 설치돼 있지 않습니다. 자치구 .xlsx 파일 파싱은 로컬 설치(pnpm install)에서만 지원됩니다. 원격 MCP에서는 search_statistics / get_statistics_data 사용.',
       };
     }
-    const result = await parse(ab);
+    const result = await parseWithKordoc(ab);
 
     if (!result.success) {
       return {
@@ -470,7 +461,7 @@ export async function fetchKosisExcel(input: FetchKosisExcelInput): Promise<Exce
       fileType: result.fileType,
       byteSize: ab.byteLength,
       markdown: result.markdown,
-      warnings: result.warnings?.map((w: { message: string }) => w.message),
+      warnings: result.warnings,
     };
   } catch (e) {
     rethrowIfUpstream(e);
