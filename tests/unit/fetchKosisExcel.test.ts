@@ -33,3 +33,23 @@ describe('fetchKosisExcel 다운로드 절차', () => {
     expect(new URLSearchParams(bodies.download).get('srvcNm')).toBe('Ⅲ. 인구.xlsx');
   });
 });
+
+it('cancels a streamed workbook above 20 MiB even without Content-Length', async () => {
+  const cancel = vi.fn();
+  let pulls = 0;
+  const chunk = new Uint8Array(1024 * 1024);
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(new Response('<html></html>', { headers: { 'set-cookie': 'JSESSIONID=abc' } }))
+    .mockResolvedValueOnce(Response.json({ dwldFilePath: '/p/', dwldFileNm: 'test.xlsx' }))
+    .mockResolvedValueOnce(new Response(new ReadableStream({
+      pull(controller) {
+        if (++pulls > 25) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel,
+    }))));
+  const result = await fetchKosisExcel({ orgId: '505', tblId: 'DT_505001_FILE2024', fileSn: 2 });
+  expect(result).toMatchObject({ success: false, error: expect.stringContaining('FILE_TOO_LARGE') });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(pulls).toBeLessThan(25);
+});

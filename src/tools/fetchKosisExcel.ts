@@ -15,7 +15,7 @@
 
 import { z } from 'zod';
 // kordoc 파싱은 자식 프로세스에서 한다(utils/kordocParse.ts). 설치돼 있지 않은 배포에서는 안내 후 종료한다.
-import { kordocAvailable, parseWithKordoc } from '../utils/kordocParse.js';
+import { kordocAvailable, MAX_PARSE_BYTES, parseWithKordoc } from '../utils/kordocParse.js';
 import { resolveDistrictFileTable } from '../utils/regions.js';
 import { resolveFileSnByKeyword } from '../data/districtFileMap.js';
 import { UpstreamError, toUpstreamError, rethrowIfUpstream } from '../utils/errorHandler.js';
@@ -309,7 +309,28 @@ async function downloadFile(
     body: body.toString(),
   });
   if (!res.ok) throw new UpstreamError(`HTTP_${res.status}`, new URL(url).hostname);
-  const ab = await readBody(() => res.arrayBuffer(), url);
+  // Bound the decoded stream even when the server omits Content-Length.
+  if (!res.body) throw invalidResponse(url, 'dwldServerFile.do', '');
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await readBody(() => reader.read(), url);
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_PARSE_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`파일 크기가 ${MAX_PARSE_BYTES / 1048576}MB를 초과했습니다 (code=FILE_TOO_LARGE)`);
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const ab = bytes.buffer;
   // 매직바이트 확인 (xlsx = PK\x03\x04) — 200 인데 xlsx 가 아니면 오류 페이지(eGovFrame 등)
   const head = new Uint8Array(ab.slice(0, 4));
   if (!(head[0] === 0x50 && head[1] === 0x4b)) {
