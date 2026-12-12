@@ -21,7 +21,7 @@ export interface KordocParsed {
 export const MAX_PARSE_BYTES = 20 * 1024 * 1024;
 const PARSE_TIMEOUT_MS = 60_000;
 const CHILD_SCRIPT = fileURLToPath(new URL('./kordoc-parse-child.js', import.meta.url));
-let lane: Promise<unknown> = Promise.resolve();
+let lane: Promise<void> = Promise.resolve();
 
 /** kordoc 이 설치돼 있는지 (원격 배포에선 빠질 수 있다). 모듈을 불러오지 않고 경로만 찾는다 */
 export function kordocAvailable(): boolean {
@@ -43,7 +43,8 @@ export async function parseWithKordoc(ab: ArrayBuffer): Promise<KordocParsed> {
     return { success: !!r.success, fileType: r.fileType, markdown: r.markdown, error: r.error, code: r.code, warnings: r.warnings?.map((w: { message: string }) => w.message) };
   }
   const run = lane.then(() => parseInChild(CHILD_SCRIPT, ab, PARSE_TIMEOUT_MS));
-  lane = run.catch(() => undefined);
+  // Keep only completion in the queue, never the last workbook.
+  lane = run.then(() => undefined, () => undefined);
   return run;
 }
 
